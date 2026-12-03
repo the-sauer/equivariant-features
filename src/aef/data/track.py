@@ -1238,8 +1238,8 @@ class BlobTrackDataSequenced(torch.utils.data.Dataset):
 
             all_sequence_names = set(_select_sequences(f["sequences"], sequences)).difference(pdf_sequence_names)
 
-            self.pdf_sequences = {n: _load_all_sequences(f, n, with_affine=False) for n in pdf_sequence_names}
-            self.all_sequences = [(n, *_load_all_sequences(f, n, with_affine=False)) for n in all_sequence_names]
+            self.pdf_sequences = {n: _load_all_sequences(f, sequences=[n], with_affine=False) for n in pdf_sequence_names}
+            self.all_sequences = [(n, *_load_all_sequences(f, sequences=[n], with_affine=False)) for n in all_sequence_names]
 
     def __len__(self):
         return len(self.all_sequences)
@@ -1260,44 +1260,3 @@ class BlobTrackDataSequenced(torch.utils.data.Dataset):
             assert v is not None, f"{k} should not be None"
 
         return retval
-
-
-if __name__ == "__main__":
-    track_file = "../BlobBoards.jl/out/only_absolute.tracks"
-    train_sequences = []
-    test_sequences = []
-    val_sequences = []
-    with h5py.File(track_file, "r") as f:
-        for i, seq in enumerate(f["sequences"].keys()):
-            # Names are `<media>_<uid>` (tracked) or `<uid>` (PDF render); take the
-            # trailing hex uid either way.
-            m = re.fullmatch(r"(?:.*_)?([A-Fa-f0-9]+)", seq)
-            if m is None:
-                continue
-            board_id = m[1]
-
-            if board_id not in test_sequences and board_id not in val_sequences and board_id not in train_sequences:
-                if i % 10 == 0:
-                    test_sequences.append(board_id)
-                elif i % 10 == 1:
-                    val_sequences.append(board_id)
-                else:
-                    train_sequences.append(board_id)
-
-    print("TRAINING.BOARDS =", train_sequences)
-    print("TEST.BOARDS =", test_sequences)
-    print("VALIDATION.BOARDS =", val_sequences)
-
-    from blob_matcher.configs.defaults import _C as cfg
-
-    test_dataset = BlobTrackData(track_file, sequences=cfg.TEST.BOARDS, include_untracked=True)
-    # for i, data in zip(range(100), test_dataset):
-    #     _, l = data
-    #     print(f"{i=}, {l=}")
-
-    # with h5py.File(track_file, "r") as f:
-    #     patches, labels, lengths = _load_all_sequences(f)
-    # print(labels)
-    # print(lengths)
-    val_dataset = BlobTrackData(track_file, sequences=cfg.VALIDATION.BOARDS, include_untracked=True)
-    train_dataset = BlobTrackData(track_file, sequences=cfg.TRAINING.BOARDS, include_untracked=True)

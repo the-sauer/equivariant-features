@@ -57,5 +57,5 @@ def process_batch_blobs_graph(model, data, criterion, augmentation, device, cfg,
         return {"loss": (losses["total"].mean(), 1.0, True)}
     else:
         return {
-            k: (v, 1.0, True) for (k, v) in metrics.items()
+            k: (v, -1.0, True) for (k, v) in metrics.items()
         }
