@@ -1263,13 +1263,26 @@ class BlobTrackDataSequenced(torch.utils.data.Dataset):
 
     # def get_collate_func(self):
     #     def collate_func(data):
-    #         n0 = torch.tensor([len(d["patches0"])] for d in data)
-    #         n1 = torch.tensor([len(d["patches1"])] for d in data)
+    #         n0 = torch.tensor([len(d["patches0"]) for d in data])
+    #         n1 = torch.tensor([len(d["patches1"]) for d in data])
+
+    #         return {
+    #             "n0": n0,
+    #             "patches0": padded_stack([d["patches0"] for d in data]),
+    #             "ids0": padded_stack([d["ids0"] for d in data]),
+    #             "keypoints0": padded_stack([d["keypoints0"] for d in data]),
+    #             "n1": n1,
+    #             "patches1": padded_stack([d["patches1"] for d in data]),
+    #             "ids1": padded_stack([d["ids1"] for d in data]),
+    #             "keypoints1": padded_stack([d["keypoints1"] for d in data]),
+    #         }
 
     #     return collate_func
 
 
 def padded_stack(*ts):
+    print(f"{type(ts)=}, {len(ts)=}")
+    print(f"{type(ts[0])=}, {len(ts[0])=}")
     n_max = max(map(len, ts))
 
     return torch.stack(
