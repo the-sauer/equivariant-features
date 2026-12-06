@@ -17,7 +17,7 @@
 import torch
 
 
-def process_batch_blobs_graph(model, data, criterion, augmentation, device, cfg, validation=False, **_):
+def process_batch_blobs_graph(model, data, _criterion, _augmentation, device, _cfg, validation=False, **_):
     data["ids0"] = data["ids0"].to(device)
     data["keypoints0"] = data["keypoints0"].to(device)
     data["ids1"] = data["ids1"].to(device)
@@ -30,13 +30,16 @@ def process_batch_blobs_graph(model, data, criterion, augmentation, device, cfg,
 
     def describe(patches, chunk=512):
         B, N = patches.shape[:2]
-        flat = patches.flatten(end_dim=1).unsqueeze(1)
+        flat = patches.flatten(end_dim=1)
         out = torch.cat([model.descriptor(flat[i:i + chunk].to(device)) for i in range(0, flat.shape[0], chunk)])
         return out.reshape(B, N, -1)
 
     with torch.no_grad():
-        desc0 = describe(data["patches0"])
-        desc1 = describe(data["patches1"])
+        try:
+            desc0 = describe(data["patches0"])
+            desc1 = describe(data["patches1"])
+        except ValueError:
+            return {"void": (torch.tensor([0]), 0, False)}
 
     pred = model.graph({
         "descriptors0": desc0,
@@ -53,9 +56,9 @@ def process_batch_blobs_graph(model, data, criterion, augmentation, device, cfg,
 
     losses, metrics = model.graph.loss(pred, data)
 
-    if metrics == {}:
-        return {"loss": (losses["total"].mean(), 1.0, True)}
-    else:
+    if validation:
         return {
             k: (v, -1.0, True) for (k, v) in metrics.items()
         }
+    else:
+        return {"loss": (losses["total"].mean(), 1.0, True)}

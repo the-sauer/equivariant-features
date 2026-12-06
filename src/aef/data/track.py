@@ -198,7 +198,7 @@ def _load_all_sequences(f, sequences=None, with_mask=False, with_affine=True,
     current files; the durable fix is a full-hash registry at export time).
     """
     seqs = f["sequences"]
-    seq_names = _select_sequences(seqs, sequences)
+    seq_names = sequences
 
     board_index, board_base = {}, {}
     if unique_track_ids:
@@ -1249,10 +1249,10 @@ class BlobTrackDataSequenced(torch.utils.data.Dataset):
         pdf_patches, _, pdf_track_ids, *_, pdf_coords = self.pdf_sequences[_uid_of(seq_name)]
 
         retval = {
-            "patches0": patches,
+            "patches0": patches[:, np.newaxis, ...],
             "ids0": track_ids,
             "keypoints0": coords,
-            "patches1": pdf_patches,
+            "patches1": pdf_patches[:, np.newaxis, ...],
             "ids1": pdf_track_ids,
             "keypoints1": pdf_coords,
         }
@@ -1260,3 +1260,18 @@ class BlobTrackDataSequenced(torch.utils.data.Dataset):
             assert v is not None, f"{k} should not be None"
 
         return retval
+
+    # def get_collate_func(self):
+    #     def collate_func(data):
+    #         n0 = torch.tensor([len(d["patches0"])] for d in data)
+    #         n1 = torch.tensor([len(d["patches1"])] for d in data)
+
+    #     return collate_func
+
+
+def padded_stack(*ts):
+    n_max = max(map(len, ts))
+
+    return torch.stack(
+        [torch.cat([t, torch.empty((n_max - len(t),))]) for t in ts]
+    )

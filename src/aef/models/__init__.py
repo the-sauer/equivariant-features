@@ -36,6 +36,9 @@ class LightGlueDescWrapper(torch.nn.Module):
         self.graph = gluefactory.models.get_model("lightglue")(lightglue_conf)
         self.descriptor = HardNetLogPolar(**descriptor_conf)
 
+        # TODO: Dynamically choose checkpoint
+        self.descriptor.load_state_dict(torch.load("best.pth", weights_only=True)["model_state_dict"])
+
     def forward(self, data):
         desc0 = self.descriptor(data["patches0"])
         desc1 = self.descriptor(data["patches1"])
