@@ -18,41 +18,56 @@ import torch
 
 
 def process_batch_blobs_graph(model, data, _criterion, _augmentation, device, _cfg, validation=False, **_):
-    data["ids0"] = data["ids0"].to(device)
-    data["keypoints0"] = data["keypoints0"].to(device)
-    data["ids1"] = data["ids1"].to(device)
-    data["keypoints1"] = data["keypoints1"].to(device)
+    """One LightGlue step on a (possibly padded) batch of ``BlobTrackDataSequenced`` pairs.
 
-    eq = data["ids0"][:, :, None] == data["ids1"][:, None, :]
-    data["gt_assignment"] = eq
-    data["gt_matches0"] = torch.where(eq.any(2), eq.int().argmax(2), -1)
-    data["gt_matches1"] = torch.where(eq.any(1), eq.int().argmax(1), -1)
+    Padded points (``mask0``/``mask1`` False, see ``BlobTrackDataSequenced.get_collate_func``)
+    are never described, never matched in the ground truth, labelled -2 ("ignore") in
+    ``gt_matches*`` so neither the NLL nor the metrics count them, and handed to
+    ``MaskedLightGlue`` as attention/assignment masks. Without masks every point is real.
+    """
+    ids0, ids1 = data["ids0"].to(device), data["ids1"].to(device)
+    b, m = ids0.shape
+    n = ids1.shape[1]
+    mask0 = data["mask0"].to(device) if "mask0" in data else torch.ones(b, m, dtype=torch.bool, device=device)
+    mask1 = data["mask1"].to(device) if "mask1" in data else torch.ones(b, n, dtype=torch.bool, device=device)
 
-    def describe(patches, chunk=512, n_max=None):
-        B, N = patches.shape[:2]
-        if n_max is None:
-            n_max = torch.tensor([N] * B)
-        flat = torch.empty((sum(n_max), *patches.shape[2:]), dtype=patches.dtype, device=patches.device)
-        for n in range(n_max.shape[0]):
-            flat[n_max[:n].sum():n_max[:n + 1].sum()] = patches[n, :n_max[n]]
+    eq = (ids0[:, :, None] == ids1[:, None, :]) & mask0[:, :, None] & mask1[:, None, :]
+    gt = {
+        "ids0": ids0,
+        "ids1": ids1,
+        "keypoints0": data["keypoints0"].to(device),
+        "keypoints1": data["keypoints1"].to(device),
+        "mask0": mask0,
+        "mask1": mask1,
+        "gt_assignment": eq,
+        "gt_matches0": torch.where(mask0, torch.where(eq.any(2), eq.int().argmax(2), -1), -2),
+        "gt_matches1": torch.where(mask1, torch.where(eq.any(1), eq.int().argmax(1), -1), -2),
+    }
+
+    def describe(patches, mask, chunk=512):
+        """Descriptors of the real patches, scattered back into a zero-padded (B, N, D)."""
+        flat = patches[mask.to(patches.device)]
         out_flat = torch.cat([model.descriptor(flat[i:i + chunk].to(device)) for i in range(0, flat.shape[0], chunk)])
-        out = torch.empty((B, N, 128), dtype=patches.dtype, device=device)
-        for n in range(n_max.shape[0]):
-            out[n, :n_max[n]] = out_flat[sum(n_max[:n]):sum(n_max[:n+1])]
+        out = out_flat.new_zeros((*mask.shape, out_flat.shape[-1]))
+        out[mask] = out_flat
         return out
 
     with torch.no_grad():
         try:
-            desc0 = describe(data["patches0"], n_max=data.get("n0", None))
-            desc1 = describe(data["patches1"], n_max=data.get("n1", None))
+            desc0 = describe(data["patches0"], mask0)
+            desc1 = describe(data["patches1"], mask1)
         except ValueError:
             return {"void": (torch.tensor([0]), 0, False)}
 
     pred = model.graph({
         "descriptors0": desc0,
-        "keypoints0": data["keypoints0"],
+        "keypoints0": gt["keypoints0"],
+        "mask0": mask0,
         "descriptors1": desc1,
-        "keypoints1": data["keypoints1"],
+        "keypoints1": gt["keypoints1"],
+        "mask1": mask1,
+        "scales0": data["scales0"].to(device),
+        "scales1": data["scales1"].to(device),
         "view0": {
             "image_size": (1, 1)
         },
@@ -61,11 +76,13 @@ def process_batch_blobs_graph(model, data, _criterion, _augmentation, device, _c
         },
     })
 
-    losses, metrics = model.graph.loss(pred, data)
+    losses, metrics = model.graph.loss(pred, gt)
 
     if validation:
+        # gluefactory reports one value per pair; the loop wants scalars (it calls
+        # .item()), so average over the batch -- the loop weights it by batch size.
         return {
-            k: (v, -1.0, True) for (k, v) in metrics.items()
+            k: (v.float().mean(), -1.0, True) for (k, v) in metrics.items()
         }
     else:
         return {"loss": (losses["total"].mean(), 1.0, True)}

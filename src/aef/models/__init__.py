@@ -19,10 +19,9 @@ This module contains the implementations of the models used in this thesis.
 """
 
 import torch
-import lightglue
-import gluefactory
 
 from .hardnet import *
+from .masked_lightglue import *
 try:
     from .steerable import *
 except ImportError:
@@ -33,7 +32,7 @@ class LightGlueDescWrapper(torch.nn.Module):
     def __init__(self, lightglue_conf, descriptor_conf):
         super().__init__()
         lightglue_conf["input_dim"] = descriptor_conf.get("descriptor_dim", 128)
-        self.graph = gluefactory.models.get_model("lightglue")(lightglue_conf)
+        self.graph = MaskedLightGlue(lightglue_conf)
         self.descriptor = HardNetLogPolar(**descriptor_conf)
 
         # TODO: Dynamically choose checkpoint

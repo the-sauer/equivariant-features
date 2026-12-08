@@ -1226,6 +1226,15 @@ class BlobTrackData(torch.utils.data.Dataset):
         return _ListBatchSampler(batches)
 
 
+def _log_scale(affine_shapes):
+    """Per-keypoint log-scale ``log sqrt|det A|`` of ``(N, 2, 2)`` affine shapes.
+
+    The shapes are symmetric (pure stretch, no rotation), so there is no orientation to
+    go with it. PDF renders store the identity, i.e. log-scale 0 throughout.
+    """
+    return 0.5 * np.log(np.abs(np.linalg.det(affine_shapes.astype(np.float64)))).astype(np.float32)
+
+
 class BlobTrackDataSequenced(torch.utils.data.Dataset):
     def __init__(self, h5_path, sequences: list[str] | None = None, load_into_memory=True, include_untracked=True, **_):
         super().__init__()
@@ -1238,53 +1247,90 @@ class BlobTrackDataSequenced(torch.utils.data.Dataset):
 
             all_sequence_names = set(_select_sequences(f["sequences"], sequences)).difference(pdf_sequence_names)
 
-            self.pdf_sequences = {n: _load_all_sequences(f, sequences=[n], with_affine=False) for n in pdf_sequence_names}
-            self.all_sequences = [(n, *_load_all_sequences(f, sequences=[n], with_affine=False)) for n in all_sequence_names]
+            # Raw track ids, not the collision-free remap: that remap's per-board offset is
+            # the min id over the sequences loaded *together*, so loading a tracked
+            # sequence and its PDF separately shifts one against the other and pairs
+            # different blobs. An item only ever pairs one board with its own PDF, so the
+            # raw ids (shared by a board's PDF and tracked media) are already unambiguous.
+            self.pdf_sequences = {n: _load_all_sequences(f, sequences=[n], unique_track_ids=False)
+                                  for n in pdf_sequence_names}
+            self.all_sequences = [(n, *_load_all_sequences(f, sequences=[n], unique_track_ids=False))
+                                  for n in sorted(all_sequence_names)]
+
+            # One item = one frame: index every (sequence, frame) pair by the rows of the
+            # sequence's observations that were detected in that frame. No row filter is
+            # applied in `_load_all_sequences` above, so `tracks/frame_id` aligns row-for-row.
+            self.frames = []
+            for si, (name, patches, *_) in enumerate(self.all_sequences):
+                g = f["sequences"][name]["tracks"]
+                if "frame_id" not in g:
+                    raise ValueError(f"sequence {name!r} has no tracks/frame_id; rebuild the `.tracks` file")
+                fids = np.asarray(g["frame_id"][:]).astype(np.int64)
+                assert fids.shape[0] == patches.shape[0], f"frame_id / patches length mismatch in {name!r}"
+                order = np.argsort(fids, kind="stable")
+                uniq, starts = np.unique(fids[order], return_index=True)
+                for fid, rows in zip(uniq, np.split(order, starts[1:])):
+                    self.frames.append((si, int(fid), rows))
 
     def __len__(self):
-        return len(self.all_sequences)
+        return len(self.frames)
 
     def __getitem__(self, idx):
-        seq_name, patches, _, track_ids, *_, coords = self.all_sequences[idx]
-        pdf_patches, _, pdf_track_ids, *_, pdf_coords = self.pdf_sequences[_uid_of(seq_name)]
+        si, _frame_id, rows = self.frames[idx]
+        seq_name, patches, _, track_ids, _, affine, *_, coords = self.all_sequences[si]
+        pdf_patches, _, pdf_track_ids, _, pdf_affine, *_, pdf_coords = self.pdf_sequences[_uid_of(seq_name)]
 
         retval = {
-            "patches0": patches[:, np.newaxis, ...],
-            "ids0": track_ids,
-            "keypoints0": coords,
+            "patches0": patches[rows, np.newaxis, ...],
+            "ids0": track_ids[rows],
+            "keypoints0": coords[rows],
+            "scales0": _log_scale(affine[rows]),
             "patches1": pdf_patches[:, np.newaxis, ...],
             "ids1": pdf_track_ids,
             "keypoints1": pdf_coords,
+            "scales1": _log_scale(pdf_affine),
         }
         for k, v in retval.items():
             assert v is not None, f"{k} should not be None"
 
         return retval
 
-    # def get_collate_func(self):
-    #     def collate_func(data):
-    #         n0 = torch.tensor([len(d["patches0"]) for d in data])
-    #         n1 = torch.tensor([len(d["patches1"]) for d in data])
+    def get_collate_func(self):
+        """Batch sequences of different lengths by zero-padding to the longest one.
 
-    #         return {
-    #             "n0": n0,
-    #             "patches0": padded_stack([d["patches0"] for d in data]),
-    #             "ids0": padded_stack([d["ids0"] for d in data]),
-    #             "keypoints0": padded_stack([d["keypoints0"] for d in data]),
-    #             "n1": n1,
-    #             "patches1": padded_stack([d["patches1"] for d in data]),
-    #             "ids1": padded_stack([d["ids1"] for d in data]),
-    #             "keypoints1": padded_stack([d["keypoints1"] for d in data]),
-    #         }
+        
+        Besides the padded tensors, the batch carries ``mask0``/``mask1`` (``(B, N)``
+        bool, True = real point) and ``n0``/``n1`` (``(B,)`` lengths). Padded track ids
+        are -1 in view 0 and -2 in view 1, so a padded row can never equal a padded (or
+        real, ids being non-negative) column; ``process_batch_blobs_graph`` still masks
+        explicitly and labels padded points as ignored.
+        """
+        def collate_func(data):
+            batch = {}
+            for v, id_pad in (("0", -1), ("1", -2)):
+                patches, mask = padded_stack([d[f"patches{v}"] for d in data])
+                batch[f"patches{v}"] = patches
+                batch[f"mask{v}"] = mask
+                batch[f"n{v}"] = mask.sum(1)
+                batch[f"ids{v}"], _ = padded_stack([d[f"ids{v}"] for d in data], fill=id_pad)
+                batch[f"keypoints{v}"], _ = padded_stack([d[f"keypoints{v}"] for d in data])
+                batch[f"scales{v}"], _ = padded_stack([d[f"scales{v}"] for d in data])
+            return batch
 
-    #     return collate_func
+        return collate_func
 
 
-def padded_stack(*ts):
-    print(f"{type(ts)=}, {len(ts)=}")
-    print(f"{type(ts[0])=}, {len(ts[0])=}")
-    n_max = max(map(len, ts))
+def padded_stack(ts, fill=0):
+    """Stack arrays/tensors that differ only in their first dim, padding with ``fill``.
 
-    return torch.stack(
-        [torch.cat([t, torch.empty((n_max - len(t),))]) for t in ts]
-    )
+    Returns ``(stacked, mask)`` with ``stacked`` of shape ``(B, n_max, *rest)`` and
+    ``mask`` a ``(B, n_max)`` bool tensor that is True on the real (unpadded) rows.
+    """
+    ts = [torch.as_tensor(t) for t in ts]
+    n = torch.tensor([t.shape[0] for t in ts])
+    n_max = int(n.max())
+    out = ts[0].new_full((len(ts), n_max, *ts[0].shape[1:]), fill)
+    for i, t in enumerate(ts):
+        out[i, :t.shape[0]] = t
+    mask = torch.arange(n_max)[None, :] < n[:, None]
+    return out, mask

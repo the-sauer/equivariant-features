@@ -17,7 +17,7 @@ model:
     lightglue_conf: {}
 
 training:
-  batch_size: 1
+  batch_size: 8
   dataset:
     name: BlobTrackDataSequenced
     params:
@@ -26,7 +26,7 @@ training:
   loss: []
   process_batch: process_batch_blobs_graph
 validation:
-  batch_size: 1
+  batch_size: 8
   dataset:
     name: BlobTrackDataSequenced
     params:
